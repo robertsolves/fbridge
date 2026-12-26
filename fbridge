@@ -1,0 +1,541 @@
+#!/usr/bin/env python3
+"""fbridge: let other agents hand work to Freebuff (DeepSeek Flash) through tmux.
+
+Freebuff has no headless mode, so this drives its normal TUI inside a detached
+tmux session: it types the task, waits until Freebuff is idle, presses Enter
+when the TUI hangs, starts a fresh session when one ends or the free usage runs
+out, and prints the reply. Every session can be closed on demand.
+
+    fbridge ask "task"                one-off task, session closed afterwards
+    fbridge ask -n work "task"        named session, stays open for follow-ups
+    fbridge close -n work | --all     end session(s) and their tmux sessions
+    fbridge list | status | screen | send | keys | start     (see --help)
+
+Works from any directory: the session starts in the current directory (or -d).
+Standard library only. Needs `tmux` and `freebuff` on PATH.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+from pathlib import Path
+
+PREFIX = "fbr-"
+COLS, ROWS = 200, 300  # tall window: Freebuff uses the alternate screen, so tmux keeps no scrollback
+POLL = 2.0
+STATE_DIR = Path.home() / ".fbridge"
+
+IDLE_RE = re.compile(r"Enter a coding task or / for commands")
+WORKING_RE = re.compile(r"Add to the current task|^\s*working\.\.\.", re.M)
+TS_RE = re.compile(r"^\s*\[\d{1,2}:\d{2}\s?(?:AM|PM)?\]\s*$", re.M | re.I)
+PICKER_RE = re.compile(r"Select project directory|Navigate to your project folder")
+EXITED_RE = re.compile(r"\[fbridge: freebuff exited")
+# Guesses until a real limit screen has been seen; unknown stuck screens are saved to ~/.fbridge/snapshots.
+LIMIT_RE = re.compile(
+    r"(usage|session|free|daily|hours?)\b.{0,40}\b(limit|exceed\w*|exhaust\w*|used up|ran out|reached|expired|timed out)"
+    r"|out of (free )?(hours|usage)|come back (in|tomorrow)|time'?s up|rate.?limit",
+    re.I,
+)
+
+
+def die(msg: str, code: int = 1) -> "None":
+    print(f"fbridge: {msg}", file=sys.stderr)
+    sys.exit(code)
+
+
+def tmux(*args: str, check: bool = False) -> subprocess.CompletedProcess:
+    return subprocess.run(["tmux", *args], capture_output=True, text=True, check=check)
+
+
+def need_tools() -> str:
+    if not shutil.which("tmux"):
+        die("tmux not found (brew install tmux)")
+    fb = shutil.which("freebuff")
+    if not fb:
+        die("freebuff not found on PATH (npm i -g freebuff)")
+    return fb
+
+
+# ---------------------------------------------------------------- sessions
+
+def work_dir(d: str) -> str:
+    """Freebuff shows a folder picker instead of the prompt in the home folder and /, so use a scratch folder there."""
+    d = os.path.realpath(d)
+    if not os.path.isdir(d):
+        die(f"no such directory: {d}")
+    if d in (os.path.realpath(Path.home()), "/"):
+        ws = STATE_DIR / "workspace"
+        ws.mkdir(parents=True, exist_ok=True)
+        return os.path.realpath(ws)
+    return d
+
+
+def dir_tag(d: str) -> str:
+    return hashlib.sha1(os.path.realpath(d).encode()).hexdigest()[:6]
+
+
+def session_name(name: str, d: str) -> str:
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", name)
+    return f"{PREFIX}{safe}-{dir_tag(d)}"
+
+
+def alive(sess: str) -> bool:
+    return tmux("has-session", "-t", sess).returncode == 0
+
+
+def spawn(sess: str, d: str) -> None:
+    fb = need_tools()
+    cmd = f"{fb}; printf '\\n[fbridge: freebuff exited with %s]\\n' $?; sleep 600"
+    r = tmux("new-session", "-d", "-s", sess, "-x", str(COLS), "-y", str(ROWS), "-c", d, cmd)
+    if r.returncode != 0:
+        die(f"could not start tmux session: {r.stderr.strip()}")
+    tmux("set-option", "-t", sess, "-q", "status", "off")
+
+
+def close(sess: str) -> None:
+    """End the Freebuff session (so free hours stop counting), then the tmux session."""
+    if not alive(sess):
+        return
+    tmux("send-keys", "-t", sess, "Escape")
+    tmux("send-keys", "-t", sess, "-l", "/end-session")
+    time.sleep(0.6)
+    tmux("send-keys", "-t", sess, "Enter")
+    time.sleep(1.5)
+    tmux("send-keys", "-t", sess, "C-c")
+    time.sleep(0.2)
+    tmux("send-keys", "-t", sess, "C-c")
+    time.sleep(0.4)
+    tmux("kill-session", "-t", sess)
+
+
+def all_sessions() -> list[tuple[str, str]]:
+    r = tmux("list-sessions", "-F", "#{session_name}\t#{pane_start_path}")
+    out = []
+    for line in r.stdout.splitlines():
+        n, _, p = line.partition("\t")
+        if n.startswith(PREFIX):
+            out.append((n, p))
+    return out
+
+
+# ---------------------------------------------------------------- screen
+
+def screen(sess: str) -> str:
+    r = tmux("capture-pane", "-t", sess, "-p", "-J")
+    if r.returncode != 0:
+        return ""
+    return "\n".join(l.rstrip() for l in r.stdout.splitlines())
+
+
+def strip_ad(text: str) -> str:
+    """Drop the ad box (2-space indent, rotates by itself) so it never counts as progress."""
+    out, skip = [], False
+    for l in text.splitlines():
+        if re.match(r"^ {2}╭", l):
+            skip = True
+            continue
+        if skip:
+            if re.match(r"^ {2}╰", l):
+                skip = False
+            continue
+        out.append(l)
+    return "\n".join(out)
+
+
+def progress_hash(text: str) -> str:
+    t = strip_ad(text)
+    t = re.sub(r"\d+(?:\.\d+)?\s*[smh]\b", "", t)  # elapsed timers tick on their own
+    t = re.sub(r"[⠀-⣿◐-◓△▽]", " ", t)  # spinners
+    t = re.sub(r"working\.*", "working", t)
+    t = re.sub(r"\s+", " ", t)
+    return hashlib.sha1(t.encode()).hexdigest()
+
+
+def state_of(text: str) -> str:
+    if not text.strip():
+        return "empty"
+    if EXITED_RE.search(text):
+        return "exited"
+    if PICKER_RE.search(text) and not IDLE_RE.search(text):
+        return "picker"
+    if WORKING_RE.search(text):
+        return "working"
+    if IDLE_RE.search(text):
+        return "idle"
+    return "unknown"
+
+
+def reply_region(text: str) -> tuple[list[str], list[str]]:
+    """(reply lines, chrome lines): the reply sits between the last prompt echo and the ad box/status line."""
+    lines = text.splitlines()
+    ts = [i for i, l in enumerate(lines) if TS_RE.match(l)]
+    if not ts:
+        return [], lines
+    i = ts[-1] + 1
+    while i < len(lines) and not lines[i].strip():  # blank after timestamp
+        i += 1
+    while i < len(lines) and lines[i].strip():  # the echoed prompt (may span lines)
+        i += 1
+    start = i
+    end = len(lines)
+    for j in range(start, len(lines)):
+        l = lines[j]
+        if re.match(r"^\s*╭", l) or re.search(r"⎘\s*•", l) or re.match(r"^\s*[\d.]+K \(\d+%\)", l):
+            end = j
+            break
+    reply = lines[start:end]
+    while reply and not reply[0].strip():
+        reply.pop(0)
+    while reply and not reply[-1].strip():
+        reply.pop()
+    return reply, lines[:start] + lines[end:]
+
+
+def limit_hit(text: str) -> bool:
+    reply, chrome = reply_region(text)
+    hay = "\n".join(chrome)
+    if len(reply) <= 4:  # a short notice instead of a real answer
+        hay += "\n" + "\n".join(reply)
+    m = LIMIT_RE.search(hay)
+    if m:
+        snapshot(text, "limit-match")
+        print(f"fbridge: limit pattern matched: {m.group(0)!r}", file=sys.stderr)
+    return bool(m)
+
+
+def snapshot(text: str, why: str) -> None:
+    d = STATE_DIR / "snapshots"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"{time.strftime('%Y%m%d-%H%M%S')}-{why}.txt").write_text(text)
+
+
+# ---------------------------------------------------------------- driving
+
+def type_text(sess: str, text: str) -> None:
+    """Bracketed paste so newlines stay part of the prompt, then Enter."""
+    with tempfile.NamedTemporaryFile("w", delete=False, suffix=".txt") as f:
+        f.write(text)
+        path = f.name
+    try:
+        tmux("load-buffer", "-b", sess, path)
+        tmux("paste-buffer", "-p", "-d", "-b", sess, "-t", sess)
+    finally:
+        os.unlink(path)
+    time.sleep(0.6)
+    tmux("send-keys", "-t", sess, "Enter")
+
+
+class Run:
+    def __init__(self, a: argparse.Namespace):
+        self.stuck_after = a.stuck_after
+        self.deadline = time.time() + a.timeout
+        self.enters = 0
+        self.restarts = 0
+        self.log = a.verbose or sys.stderr.isatty()
+
+    def say(self, m: str) -> None:
+        if self.log:
+            print(f"fbridge: {m}", file=sys.stderr)
+
+
+def wait_ready(sess: str, run: Run, give_up: float = 120.0) -> str:
+    """Wait for the idle prompt. Returns ok | limit | exited | hung | timeout."""
+    t0 = time.time()
+    last_h, last_change, nudges, idle_seen = "", time.time(), 0, 0
+    while time.time() < run.deadline and time.time() - t0 < give_up:
+        if not alive(sess):
+            return "exited"
+        txt = screen(sess)
+        st = state_of(txt)
+        if st in ("exited", "picker"):  # never press Enter in the picker: it changes folder
+            return st
+        if st == "idle":
+            idle_seen += 1
+            if idle_seen >= 2:
+                return "ok"
+        else:
+            idle_seen = 0
+            if limit_hit(txt):
+                return "limit"
+        h = progress_hash(txt)
+        if h != last_h:
+            last_h, last_change = h, time.time()
+        elif time.time() - last_change > 20 and st != "idle":
+            if nudges >= 3:
+                snapshot(txt, "start-hung")
+                return "hung"
+            tmux("send-keys", "-t", sess, "Enter")
+            run.enters += 1
+            nudges += 1
+            run.say("start screen stuck, pressed Enter")
+            last_change = time.time()
+        time.sleep(POLL)
+    return "timeout"
+
+
+def wait_done(sess: str, run: Run, ts_before: int) -> tuple[str, str]:
+    """After submitting: wait until the reply is complete. Returns (status, screen)."""
+    submitted, t_sub = False, time.time()
+    last_h, last_change, nudges, idle_seen = "", time.time(), 0, 0
+    txt = ""
+    while time.time() < run.deadline:
+        if not alive(sess):
+            return "exited", txt
+        txt = screen(sess)
+        st = state_of(txt)
+        if st == "exited":
+            return "exited", txt
+        if not submitted and len(TS_RE.findall(txt)) > ts_before:
+            submitted = True
+            last_change = time.time()
+            run.say("prompt accepted")
+        if not submitted:
+            if time.time() - t_sub > 10:  # Enter did not take: press it again
+                tmux("send-keys", "-t", sess, "Enter")
+                run.enters += 1
+                t_sub = time.time()
+                run.say("prompt not accepted yet, pressed Enter")
+            time.sleep(1.0)
+            continue
+        if st == "idle":
+            idle_seen += 1
+            if idle_seen >= 2:
+                if limit_hit(txt):
+                    return "limit", txt
+                return "ok", txt
+        else:
+            idle_seen = 0
+            if limit_hit(txt):
+                return "limit", txt
+        h = progress_hash(txt)
+        if h != last_h:
+            last_h, last_change, nudges = h, time.time(), 0
+        elif st != "idle" and time.time() - last_change > run.stuck_after:
+            if nudges >= 3:
+                snapshot(txt, "hung")
+                return "hung", txt
+            if nudges == 0:
+                snapshot(txt, "stuck")
+            tmux("send-keys", "-t", sess, "Enter")
+            run.enters += 1
+            nudges += 1
+            last_change = time.time() - run.stuck_after + 20  # next nudge in 20s
+            run.say(f"no progress for {run.stuck_after}s, pressed Enter ({nudges}/3)")
+        time.sleep(POLL)
+    return "timeout", txt
+
+
+def cmd_ask(a: argparse.Namespace) -> int:
+    need_tools()
+    prompt = sys.stdin.read() if a.prompt == "-" else a.prompt
+    if not prompt.strip():
+        die("empty prompt")
+    d = work_dir(a.dir)
+    ephemeral = a.name is None
+    sess = session_name(a.name or f"e{os.getpid()}", d)
+    run = Run(a)
+    created_here = False
+
+    def cleanup(*_):
+        if ephemeral or a.close:
+            close(sess)
+        sys.exit(130)
+
+    signal.signal(signal.SIGINT, cleanup)
+    signal.signal(signal.SIGTERM, cleanup)
+    signal.signal(signal.SIGHUP, cleanup)  # terminal window closed
+
+    status, reply, txt = "error", "", ""
+    try:
+        if a.new and alive(sess):
+            close(sess)
+        while True:
+            if not alive(sess):
+                spawn(sess, d)
+                created_here = True
+                run.say(f"started {sess} in {d}")
+            r = wait_ready(sess, run)
+            if r == "ok":
+                before = len(TS_RE.findall(screen(sess)))
+                type_text(sess, prompt)
+                status, txt = wait_done(sess, run, before)
+            else:
+                status, txt = r, screen(sess)
+            if status == "ok":
+                break
+            if status in ("limit", "exited", "hung") and run.restarts < a.max_restarts:
+                run.restarts += 1
+                run.say(f"{status}: starting a new session ({run.restarts}/{a.max_restarts})")
+                close(sess)
+                time.sleep(2)
+                continue
+            break
+        if status == "ok":
+            lines, _ = reply_region(txt)
+            reply = textwrap.dedent("\n".join(lines))
+    finally:
+        if ephemeral or a.close:
+            close(sess)
+
+    code = {"ok": 0, "timeout": 2, "limit": 3, "hung": 4}.get(status, 1)
+    if a.json:
+        print(json.dumps({
+            "status": status, "reply": reply, "session": None if (ephemeral or a.close) else sess,
+            "enters_pressed": run.enters, "restarts": run.restarts, "cwd": d,
+            "screen": "" if status == "ok" else txt[-3000:],
+        }, ensure_ascii=False))
+    else:
+        if status == "ok":
+            print(reply)
+        else:
+            print(f"fbridge: {status} (restarts {run.restarts}, Enter x{run.enters})", file=sys.stderr)
+            if status == "picker":
+                print("fbridge: Freebuff asked for a project folder; run it inside one or pass -d DIR", file=sys.stderr)
+            elif txt:
+                print("--- last screen ---\n" + txt[-2000:], file=sys.stderr)
+        if status == "ok" and not (ephemeral or a.close):
+            print(f"\n[fbridge session: -n {a.name}; close with: fbridge close -n {a.name}]", file=sys.stderr)
+    return code
+
+
+def target(a: argparse.Namespace) -> str:
+    if getattr(a, "session", None):
+        return a.session
+    return session_name(a.name or "main", work_dir(a.dir))
+
+
+def cmd_start(a):
+    need_tools()
+    sess = target(a)
+    if alive(sess):
+        print(sess + " (already running)")
+        return 0
+    spawn(sess, work_dir(a.dir))
+    r = wait_ready(sess, Run(a))
+    print(f"{sess} {r}")
+    return 0 if r == "ok" else 1
+
+
+def cmd_close(a):
+    if a.all:
+        ss = all_sessions()
+        for n, _ in ss:
+            close(n)
+        print(f"closed {len(ss)} session(s)")
+        return 0
+    sess = target(a)
+    if not alive(sess):
+        print("no such session")
+        return 0
+    close(sess)
+    print(f"closed {sess}")
+    return 0
+
+
+def cmd_list(a):
+    for n, p in all_sessions():
+        print(f"{n}\t{p}\t{state_of(screen(n))}")
+    return 0
+
+
+def cmd_status(a):
+    sess = target(a)
+    print(state_of(screen(sess)) if alive(sess) else "none")
+    return 0
+
+
+def cmd_screen(a):
+    sess = target(a)
+    if not alive(sess):
+        die("no such session")
+    t = screen(sess)
+    print("\n".join(t.splitlines()[: a.rows]) if a.rows else t)
+    return 0
+
+
+def cmd_send(a):
+    sess = target(a)
+    if not alive(sess):
+        die("no such session")
+    type_text(sess, a.text)
+    return 0
+
+
+def cmd_keys(a):
+    sess = target(a)
+    if not alive(sess):
+        die("no such session")
+    tmux("send-keys", "-t", sess, *a.keys)
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(prog="fbridge", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def common(sp, name_default=None):
+        sp.add_argument("-n", "--name", default=name_default, help="session name (named sessions stay open)")
+        sp.add_argument("-d", "--dir", default=os.getcwd(), help="working directory (default: current)")
+        sp.add_argument("-s", "--session", help="exact tmux session name (from `fbridge list`)")
+
+    sp = sub.add_parser("ask", help="send a task, wait, print the reply")
+    common(sp)
+    sp.add_argument("prompt", help='the task, or "-" to read it from stdin')
+    sp.add_argument("--timeout", type=float, default=900, help="overall seconds (default 900)")
+    sp.add_argument("--stuck-after", type=float, default=90, help="seconds without progress before pressing Enter (default 90)")
+    sp.add_argument("--max-restarts", type=int, default=2, help="new sessions to try after a limit/exit/hang (default 2)")
+    sp.add_argument("--new", action="store_true", help="with -n: close the named session first and start fresh")
+    sp.add_argument("--close", action="store_true", help="with -n: close the session after the reply")
+    sp.add_argument("--json", action="store_true", help="print one JSON object")
+    sp.add_argument("-v", "--verbose", action="store_true", help="narrate on stderr")
+    sp.set_defaults(fn=cmd_ask)
+
+    sp = sub.add_parser("start", help="start a session and wait until it is ready")
+    common(sp)
+    sp.add_argument("--timeout", type=float, default=120)
+    sp.add_argument("--stuck-after", type=float, default=90)
+    sp.add_argument("-v", "--verbose", action="store_true")
+    sp.set_defaults(fn=cmd_start)
+
+    sp = sub.add_parser("close", help="end a session (or all) and its tmux session")
+    common(sp)
+    sp.add_argument("--all", action="store_true")
+    sp.set_defaults(fn=cmd_close)
+
+    sub.add_parser("list", help="list fbridge sessions").set_defaults(fn=cmd_list)
+
+    sp = sub.add_parser("status", help="idle | working | unknown | exited | none")
+    common(sp)
+    sp.set_defaults(fn=cmd_status)
+
+    sp = sub.add_parser("screen", help="print the current Freebuff screen")
+    common(sp)
+    sp.add_argument("--rows", type=int, default=0)
+    sp.set_defaults(fn=cmd_screen)
+
+    sp = sub.add_parser("send", help="type text and press Enter")
+    common(sp)
+    sp.add_argument("text")
+    sp.set_defaults(fn=cmd_send)
+
+    sp = sub.add_parser("keys", help="send raw tmux keys, e.g. Enter Escape C-c")
+    common(sp)
+    sp.add_argument("keys", nargs="+")
+    sp.set_defaults(fn=cmd_keys)
+
+    a = p.parse_args()
+    return a.fn(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
