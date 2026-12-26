@@ -627,5 +627,77 @@ class LowPriorityFixesTests(unittest.TestCase):
         self.assertEqual(closed, [fake_info.session])
 
 
+class McpServerTests(unittest.TestCase):
+    def test_mcp_handshake_tools_list_and_call(self):
+        # initialize
+        init_resp = fb.mcp_handle_message({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26"},
+        })
+        self.assertEqual(init_resp["id"], 1)
+        self.assertEqual(init_resp["result"]["protocolVersion"], "2025-03-26")
+        self.assertEqual(init_resp["result"]["serverInfo"]["name"], "fbridge")
+
+        # notifications/initialized -> no response
+        self.assertIsNone(fb.mcp_handle_message({
+            "jsonrpc": "2.0", "method": "notifications/initialized",
+        }))
+
+        # ping
+        self.assertEqual(fb.mcp_handle_message({"jsonrpc": "2.0", "id": 2, "method": "ping"})["result"], {})
+
+        # tools/list exposes the 5 expected tools and never exposes close --all
+        list_resp = fb.mcp_handle_message({"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+        names = [t["name"] for t in list_resp["result"]["tools"]]
+        self.assertEqual(names, ["fbridge_ask", "fbridge_list", "fbridge_status", "fbridge_interrupt", "fbridge_close"])
+
+        # tools/call fbridge_ask forwards args + stdin prompt to subprocess cleanly
+        fake_res = subprocess.CompletedProcess(
+            ["fbridge"], 0,
+            stdout=json.dumps({"status": "ok", "reply": "hello from mcp", "reply_source": "file"}),
+            stderr="",
+        )
+        with mock.patch.object(fb.subprocess, "run", return_value=fake_res) as mrun:
+            call_resp = fb.mcp_handle_message({
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                "params": {
+                    "name": "fbridge_ask",
+                    "arguments": {"prompt": "say hi", "isolated": True, "name": "work", "dir": "/tmp"},
+                },
+            })
+        self.assertFalse(call_resp["result"]["isError"])
+        payload = json.loads(call_resp["result"]["content"][0]["text"])
+        self.assertEqual(payload["reply"], "hello from mcp")
+        called_cmd = mrun.call_args.args[0]
+        self.assertIn("--isolated", called_cmd)
+        self.assertIn("-n", called_cmd)
+        self.assertIn("work", called_cmd)
+        self.assertEqual(mrun.call_args.kwargs["input"], "say hi")
+
+        # unknown tool returns JSON-RPC error -32602
+        err_resp = fb.mcp_handle_message({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": "nope", "arguments": {}},
+        })
+        self.assertEqual(err_resp["error"]["code"], -32602)
+
+    def test_mcp_stdio_roundtrip_over_subprocess(self):
+        msgs = [
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2024-11-05"}}),
+            json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}),
+        ]
+        p = subprocess.run(
+            [sys.executable, str(REPO / "fbridge"), "mcp"],
+            input="\n".join(msgs) + "\n",
+            text=True, capture_output=True, check=True,
+        )
+        lines = [json.loads(l) for l in p.stdout.splitlines() if l.strip()]
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0]["id"], 1)
+        self.assertEqual(lines[1]["id"], 2)
+        self.assertEqual(len(lines[1]["result"]["tools"]), 5)
+
+
 if __name__ == "__main__":
     unittest.main()

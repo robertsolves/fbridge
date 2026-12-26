@@ -22,6 +22,7 @@ Examples:
     fbridge chat -n work              attach/continue a named session interactively
     fbridge interrupt -n work         interrupt a busy named session (Escape)
     fbridge close -n work             end a named session and its tmux session
+    fbridge mcp                       run stdio MCP server (for Claude Code / agy)
     fbridge list | status | screen | send | keys | start     (see --help)
 
 Exit codes:
@@ -1551,6 +1552,274 @@ def cmd_keys(a: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------- MCP stdio server
+
+MCP_TOOLS = [
+    {
+        "name": "fbridge_ask",
+        "description": (
+            "Send a coding or research task to Freebuff (DeepSeek Flash, free usage) via fbridge "
+            "and return its reply. Use isolated=true for read-only or untrusted tasks to run in a "
+            "clean `git archive HEAD` copy (no .env access, no working-tree edits). Pass name to "
+            "keep a multi-turn session open for follow-ups."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "prompt": {"type": "string", "description": "Task or follow-up message for Freebuff."},
+                "dir": {"type": "string", "description": "Working directory (defaults to current working directory)."},
+                "name": {"type": "string", "description": "Named session to keep open for follow-up turns."},
+                "isolated": {"type": "boolean", "description": "Run in a throwaway copy of git HEAD (default false)."},
+                "timeout": {"type": "number", "description": "Overall timeout in seconds (default 900)."},
+                "stuck_after": {"type": "number", "description": "Seconds without progress before pressing Enter (default 90)."},
+                "interrupt": {"type": "boolean", "description": "Send Escape first if a named session is busy (default false)."},
+                "new": {"type": "boolean", "description": "With name: close existing session and start fresh (default false)."},
+                "close": {"type": "boolean", "description": "With name: close the session after replying (default false)."},
+                "no_reply_file": {"type": "boolean", "description": "Disable reply file and scrape screen only (default false)."},
+            },
+            "required": ["prompt"],
+        },
+    },
+    {
+        "name": "fbridge_list",
+        "description": "List active fbridge Freebuff sessions (also reaps orphaned sessions and cleans stale caches).",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "fbridge_status",
+        "description": "Check the state of a named fbridge session (idle | working | picker | exited | empty | unknown | none).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Named session to inspect."},
+                "dir": {"type": "string", "description": "Optional directory if session name is ambiguous."},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "fbridge_interrupt",
+        "description": "Send Escape to interrupt a busy named fbridge session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Named session to interrupt."},
+                "dir": {"type": "string", "description": "Optional directory if session name is ambiguous."},
+                "timeout": {"type": "number", "description": "Seconds to wait for idle (default 5)."},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "fbridge_close",
+        "description": "Cleanly end a named fbridge session (interrupts if busy, sends /end-session, kills tmux, cleans isolated copy).",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "Named session to close."},
+                "dir": {"type": "string", "description": "Optional directory if session name is ambiguous."},
+            },
+            "required": ["name"],
+        },
+    },
+]
+
+
+def _mcp_self_cmd() -> list[str]:
+    return [sys.executable, os.path.abspath(__file__)]
+
+
+def _mcp_call_tool(name: str, args: dict) -> tuple[str, bool]:
+    base = _mcp_self_cmd()
+    if name == "fbridge_ask":
+        prompt = str(args.get("prompt") or "")
+        if not prompt.strip():
+            return json.dumps({"status": "error", "error": "empty prompt"}), True
+        cmd = [*base, "ask", "--json"]
+        if args.get("dir"):
+            cmd += ["-d", str(args["dir"])]
+        if args.get("name"):
+            cmd += ["-n", str(args["name"])]
+        if args.get("isolated"):
+            cmd.append("--isolated")
+        if args.get("timeout") is not None:
+            cmd += ["--timeout", str(args["timeout"])]
+        if args.get("stuck_after") is not None:
+            cmd += ["--stuck-after", str(args["stuck_after"])]
+        if args.get("interrupt"):
+            cmd.append("--interrupt")
+        if args.get("new"):
+            cmd.append("--new")
+        if args.get("close"):
+            cmd.append("--close")
+        if args.get("no_reply_file"):
+            cmd.append("--no-reply-file")
+        cmd.append("-")
+        p = subprocess.run(cmd, input=prompt, text=True, capture_output=True)
+        out = p.stdout.strip() or p.stderr.strip() or json.dumps({"status": "error", "exit": p.returncode})
+        return out, p.returncode != 0
+
+    if name == "fbridge_list":
+        p = subprocess.run([*base, "list"], text=True, capture_output=True)
+        out = p.stdout.strip() or "(no active fbridge sessions)"
+        return out, p.returncode != 0
+
+    if name == "fbridge_status":
+        sess_name = str(args.get("name") or "").strip()
+        if not sess_name:
+            return "fbridge: name is required", True
+        cmd = [*base, "status", "-n", sess_name]
+        if args.get("dir"):
+            cmd += ["-d", str(args["dir"])]
+        p = subprocess.run(cmd, text=True, capture_output=True)
+        return (p.stdout.strip() or p.stderr.strip()), p.returncode != 0
+
+    if name == "fbridge_interrupt":
+        sess_name = str(args.get("name") or "").strip()
+        if not sess_name:
+            return "fbridge: name is required", True
+        cmd = [*base, "interrupt", "-n", sess_name]
+        if args.get("dir"):
+            cmd += ["-d", str(args["dir"])]
+        if args.get("timeout") is not None:
+            cmd += ["--timeout", str(args["timeout"])]
+        p = subprocess.run(cmd, text=True, capture_output=True)
+        return (p.stdout.strip() or p.stderr.strip()), p.returncode != 0
+
+    if name == "fbridge_close":
+        sess_name = str(args.get("name") or "").strip()
+        if not sess_name:
+            return "fbridge: name is required", True
+        cmd = [*base, "close", "-n", sess_name]
+        if args.get("dir"):
+            cmd += ["-d", str(args["dir"])]
+        p = subprocess.run(cmd, text=True, capture_output=True)
+        return (p.stdout.strip() or p.stderr.strip()), p.returncode != 0
+
+    raise KeyError(name)
+
+
+def mcp_handle_message(msg: dict) -> dict | None:
+    """Process one JSON-RPC 2.0 MCP message. Returns response dict or None for notifications."""
+    msg_id = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if not method:
+        return None
+    # Notifications have no id and must not receive a response.
+    if msg_id is None and method.startswith("notifications/"):
+        return None
+
+    if method == "initialize":
+        proto = str(params.get("protocolVersion") or "2024-11-05")
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "protocolVersion": proto,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "fbridge", "version": VERSION},
+            },
+        }
+    if method == "ping":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
+    if method == "tools/list":
+        return {"jsonrpc": "2.0", "id": msg_id, "result": {"tools": MCP_TOOLS}}
+    if method == "tools/call":
+        tool_name = str(params.get("name") or "")
+        tool_args = params.get("arguments") or {}
+        if not isinstance(tool_args, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": "arguments must be an object"},
+            }
+        try:
+            text, is_err = _mcp_call_tool(tool_name, tool_args)
+        except KeyError:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": -32602, "message": f"unknown tool: {tool_name}"},
+            }
+        except Exception as exc:
+            return {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "result": {
+                    "content": [{"type": "text", "text": f"fbridge mcp error: {exc}"}],
+                    "isError": True,
+                },
+            }
+        return {
+            "jsonrpc": "2.0",
+            "id": msg_id,
+            "result": {
+                "content": [{"type": "text", "text": text}],
+                "isError": is_err,
+            },
+        }
+
+    if msg_id is None:
+        return None
+    return {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": f"method not found: {method}"},
+    }
+
+
+def _mcp_read_message(stream) -> tuple[dict | None, bool]:
+    """Read one newline-delimited or Content-Length-framed JSON-RPC message. Returns (msg, eof)."""
+    while True:
+        raw = stream.readline()
+        if not raw:
+            return None, True
+        line = raw.decode("utf-8", errors="replace").strip() if isinstance(raw, bytes) else raw.strip()
+        if not line:
+            continue
+        if line.lower().startswith("content-length:"):
+            length = int(line.split(":", 1)[1].strip())
+            while True:
+                hdr = stream.readline()
+                if not hdr:
+                    return None, True
+                hline = hdr.decode("utf-8", errors="replace").strip() if isinstance(hdr, bytes) else hdr.strip()
+                if not hline:
+                    break
+            body = stream.read(length)
+            text = body.decode("utf-8", errors="replace") if isinstance(body, bytes) else body
+            return json.loads(text), False
+        return json.loads(line), False
+
+
+def cmd_mcp(_a: argparse.Namespace) -> int:
+    """Run a stdlib-only JSON-RPC 2.0 MCP server over stdio for Claude Code, Antigravity, etc."""
+    in_stream = sys.stdin.buffer
+    out_stream = sys.stdout.buffer
+    while True:
+        try:
+            msg, eof = _mcp_read_message(in_stream)
+        except json.JSONDecodeError as exc:
+            err = {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32700, "message": f"parse error: {exc}"},
+            }
+            out_stream.write((json.dumps(err, ensure_ascii=False) + "\n").encode("utf-8"))
+            out_stream.flush()
+            continue
+        if eof:
+            break
+        if not isinstance(msg, dict):
+            continue
+        resp = mcp_handle_message(msg)
+        if resp is not None:
+            out_stream.write((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+            out_stream.flush()
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="fbridge",
@@ -1635,6 +1904,8 @@ def build_parser() -> argparse.ArgumentParser:
     common(sp)
     sp.add_argument("keys", nargs="+")
     sp.set_defaults(fn=cmd_keys)
+
+    sub.add_parser("mcp", help="run stdio MCP server (for Claude Code / Antigravity)").set_defaults(fn=cmd_mcp)
 
     return p
 

@@ -34,7 +34,25 @@ fbridge interrupt -n work                       # send Escape to a busy session
 fbridge close -n work                           # end it (interrupt, /end-session, kill tmux)
 fbridge list | status | screen | send | keys    # inspect / poke a session
 fbridge ask --json ...                          # structured JSON output
+fbridge mcp                                     # stdio MCP server for Claude Code & Antigravity
 fbridge --version                               # print version
+```
+
+## Use from Claude Code & Antigravity (`agy`)
+
+`fbridge` speaks stdio MCP directly (`fbridge mcp`, stdlib only) and ships a skill (`skill/SKILL.md`) plus Claude Code slash command (`commands/fbridge.md`):
+
+```sh
+# Claude Code (MCP + skill + /fbridge command)
+claude mcp add --scope user fbridge -- ~/.local/bin/fbridge mcp
+mkdir -p ~/.claude/skills/fbridge ~/.claude/commands
+ln -s "$PWD/skill/SKILL.md" ~/.claude/skills/fbridge/SKILL.md
+ln -s "$PWD/commands/fbridge.md" ~/.claude/commands/fbridge.md
+
+# Antigravity (agy MCP + skill)
+agy mcp add fbridge -- ~/.local/bin/fbridge mcp
+mkdir -p ~/.agents/skills/fbridge
+ln -s "$PWD/skill/SKILL.md" ~/.agents/skills/fbridge/SKILL.md
 ```
 
 Exit codes:
