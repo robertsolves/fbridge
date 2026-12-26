@@ -1,7 +1,7 @@
-# fbridge — hand work to Freebuff (DeepSeek Flash) from any agent
+# fbridge — standalone coding agent CLI & agent bridge for Freebuff (DeepSeek Flash)
 
 Freebuff has no headless mode, so `fbridge` drives its normal TUI inside a detached tmux session.
-Run it from any directory: Freebuff starts in the current directory (or `-d DIR`) and can edit files there.
+Use `fbridge` **directly on its own as a standalone coding agent** (no Claude Code, Antigravity, or other agent required), or call it from another agent via CLI or MCP.
 
 > **Security warning:** By default, Freebuff runs directly in your working directory with full file-edit and shell-execution access (no confirmation prompts). It can read `.env` and other secret files in that directory and send project context to a remote service that may use data for ads and model training. Use `--isolated` for read-only or untrusted tasks to run inside a throwaway `git archive HEAD` copy (untracked files and `.env` are excluded, and your working tree stays untouched).
 
@@ -45,16 +45,16 @@ To remove all installed symlinks later, run `./install.sh --uninstall`.
 
 Unofficial: not made or endorsed by Freebuff.
 
-## Use
+## Use (standalone — no Claude or other agent needed)
 
 ```sh
-fbridge ask "Write tests for src/foo.py"        # one-off: new session, reply on stdout, session closed
-fbridge ask --isolated "Review src/auth.py"     # run in a throwaway copy of git HEAD (no .env / edits)
-echo "long task..." | fbridge ask -             # prompt from stdin
-fbridge ask -n work "Refactor bar.py"           # named session stays open (keeps context)
-fbridge ask -n work "Now add docstrings"        # follow-up in the same session (works from any dir)
-fbridge chat                                    # interactive multi-turn chat in your terminal
-fbridge chat -n work                            # continue a named session interactively
+fbridge                                         # interactive multi-turn coding agent (like claude/codex)
+fbridge --isolated                              # interactive agent in a clean git HEAD copy (no .env / edits)
+fbridge "Write tests for src/foo.py"            # one-off task, reply on stdout, session closed after
+fbridge --isolated "Review src/auth.py"         # one-off task in a throwaway git HEAD copy
+echo "long task..." | fbridge                   # prompt from stdin, reply on stdout
+fbridge -n work                                 # interactive named session (persists across runs)
+fbridge -n work "Now add docstrings"            # follow-up in the same session (works from any dir)
 fbridge ask -n work --interrupt "New task"      # interrupt a busy session with Escape before asking
 fbridge ask -n work --new "..."                 # close the named session first, start fresh
 fbridge ask --reply-file out.md "..."           # write raw Markdown answer to out.md (kept on disk)
@@ -66,6 +66,8 @@ fbridge ask --json ...                          # structured JSON output
 fbridge mcp                                     # stdio MCP server for Claude Code & Antigravity
 fbridge --version                               # print version
 ```
+
+Inside interactive mode (`fbridge`), type a task and press Enter (use `"""` on its own line or trailing `\` for multi-line prompts). Built-in commands: `/new`, `/status`, `/screen`, `/interrupt`, `/help`, `/quit`.
 
 ## Use from Claude Code & Antigravity (`agy`)
 

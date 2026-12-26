@@ -1,10 +1,19 @@
 #!/usr/bin/env python3
-"""fbridge: let other agents hand work to Freebuff (DeepSeek Flash) through tmux.
+"""fbridge: standalone CLI coding agent & agent bridge for Freebuff (DeepSeek Flash, free usage).
 
-Freebuff has no headless mode, so this drives its normal TUI inside a detached
-tmux session: it types the task, waits until Freebuff is idle, optionally reads
-the full Markdown answer from a reply file (falling back to screen scraping),
-and prints the reply. Every session can be closed on demand.
+Use `fbridge` directly in any terminal as a standalone coding agent (no Claude
+Code or other agent required), or call it from another agent via CLI / MCP:
+
+    fbridge                           interactive multi-turn coding agent (chat)
+    fbridge --isolated                interactive agent in a clean git HEAD copy
+    fbridge "Write tests for foo.py"  one-off task, reply on stdout, closed after
+    echo "Review auth.py" | fbridge   read prompt from stdin, reply on stdout
+    fbridge -n work                   interactive named session (persists across runs)
+    fbridge -n work "Follow up"       send a follow-up to a named session
+    fbridge interrupt -n work         interrupt a busy named session (Escape)
+    fbridge close -n work             end a named session and its tmux session
+    fbridge mcp                       run stdio MCP server (for Claude Code / agy)
+    fbridge list | status | screen | send | keys | start     (see --help)
 
 SECURITY WARNING:
     By default Freebuff runs directly in the working directory with full file
@@ -13,17 +22,6 @@ SECURITY WARNING:
     may use data for ads and training. Use `--isolated` to run inside a clean
     throwaway copy of `git archive HEAD` (no untracked secrets, real tree
     untouched).
-
-Examples:
-    fbridge ask "task"                one-off task, session closed afterwards
-    fbridge ask --isolated "task"     run in a throwaway git HEAD copy
-    fbridge ask -n work "task"        named session, stays open for follow-ups
-    fbridge chat                      interactive multi-turn chat in your terminal
-    fbridge chat -n work              attach/continue a named session interactively
-    fbridge interrupt -n work         interrupt a busy named session (Escape)
-    fbridge close -n work             end a named session and its tmux session
-    fbridge mcp                       run stdio MCP server (for Claude Code / agy)
-    fbridge list | status | screen | send | keys | start     (see --help)
 
 Exit codes:
     0 ok · 1 error · 2 timeout · 3 limit · 4 hung · 5 busy · 6 picker ·
@@ -1432,41 +1430,95 @@ def cmd_close(a: argparse.Namespace) -> int:
     return 0
 
 
+def _read_chat_turn(input_fn=None) -> str | None:
+    """Read one prompt from the interactive chat loop. Supports multi-line via triple quotes or trailing \\."""
+    if input_fn is None:
+        input_fn = input
+    line = input_fn("you> ")
+    stripped = line.strip()
+    if stripped == '"""':
+        lines: list[str] = []
+        while True:
+            nxt = input_fn("...> ")
+            if nxt.strip() == '"""':
+                break
+            lines.append(nxt)
+        return "\n".join(lines)
+    if line.endswith("\\"):
+        lines = [line[:-1]]
+        while True:
+            nxt = input_fn("...> ")
+            if nxt.endswith("\\"):
+                lines.append(nxt[:-1])
+            else:
+                lines.append(nxt)
+                break
+        return "\n".join(lines)
+    return line
+
+
 def cmd_chat(a: argparse.Namespace) -> int:
-    """Interactive multi-turn conversation in your terminal (like any coding agent)."""
+    """Standalone interactive multi-turn coding agent in your terminal (no outer agent needed)."""
     need_tools()
-    reap_orphans(a.dir or os.getcwd())
+    work_hint = a.dir or os.getcwd()
+    reap_orphans(work_hint)
+    try:
+        import readline  # noqa: F401 - enables arrow keys & line editing when interactive
+    except Exception:
+        pass
     ephemeral = a.name is None
     chat_name = a.name or f"chat{os.getpid()}"
+    mode = "isolated (git HEAD copy)" if a.isolated else "workspace"
     print(
-        f"fbridge chat ({'ephemeral' if ephemeral else f'session -n {chat_name}'}) — "
-        "type a prompt and press Enter; /quit or Ctrl-D to exit, /new to reset, /status to inspect.",
+        f"fbridge {VERSION} — standalone Freebuff coding agent (free usage)\n"
+        f"session: {'ephemeral' if ephemeral else f'-n {chat_name}'} · dir: {os.path.realpath(work_hint)} · mode: {mode}\n"
+        f'Type a task and press Enter (""" or trailing \\ for multi-line). Commands: /new /status /screen /interrupt /help /quit',
         file=sys.stderr,
     )
     first_turn = True
     try:
         while True:
             try:
-                line = input("you> ")
+                line = _read_chat_turn()
             except EOFError:
                 print("", file=sys.stderr)
                 break
             except KeyboardInterrupt:
-                print("", file=sys.stderr)
+                print("\n(press Ctrl-D or type /quit to exit)", file=sys.stderr)
+                continue
+            if line is None:
                 break
             cmd = line.strip()
             if not cmd:
                 continue
             if cmd in ("/quit", "/exit", "exit", "quit"):
                 break
+            if cmd == "/help":
+                print(
+                    "Commands: /new (fresh session), /status, /screen, /interrupt (Esc), /quit (exit)\n"
+                    'Multi-line: type """ on its own line to start/end, or end a line with \\.',
+                    file=sys.stderr,
+                )
+                continue
             if cmd == "/status":
                 cmd_status(argparse.Namespace(name=chat_name, dir=a.dir, session=a.session))
                 continue
             if cmd == "/screen":
                 cmd_screen(argparse.Namespace(name=chat_name, dir=a.dir, session=a.session, rows=0))
                 continue
+            if cmd == "/interrupt":
+                sess = resolve_named_session(chat_name, a.dir, os.getcwd())
+                if sess:
+                    st = interrupt_session(sess, wait_s=5.0)
+                    print(f"{sess} {st}", file=sys.stderr)
+                else:
+                    print("no active session", file=sys.stderr)
+                continue
             if cmd == "/new":
-                cmd_close(argparse.Namespace(name=chat_name, dir=a.dir, session=a.session, all=False))
+                for info in all_session_info():
+                    if info.logical_name == chat_name:
+                        close(info.session)
+                print("started fresh session", file=sys.stderr)
                 first_turn = True
                 continue
             turn_args = argparse.Namespace(
@@ -1490,12 +1542,14 @@ def cmd_chat(a: argparse.Namespace) -> int:
                 _ephemeral_owner=os.getpid() if (ephemeral or a.close) else None,
             )
             cmd_ask(turn_args)
+            print("")
             first_turn = False
     finally:
         if ephemeral or a.close:
             for info in all_session_info():
                 if info.logical_name == chat_name:
                     close(info.session)
+        reap_orphans(work_hint)
     return 0
 
 
@@ -1910,8 +1964,57 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main() -> int:
-    a = build_parser().parse_args()
+SUBCOMMANDS = {
+    "ask", "chat", "start", "close", "interrupt",
+    "list", "status", "screen", "send", "keys", "mcp",
+}
+VALUE_FLAGS = {
+    "-n", "--name", "-d", "--dir", "-s", "--session",
+    "--timeout", "--stuck-after", "--max-restarts", "--reply-file", "--env",
+}
+
+
+def normalize_argv(argv: list[str], *, stdin_is_tty: bool | None = None) -> list[str]:
+    """Allow standalone direct invocation: `fbridge` -> chat, `fbridge "task"` -> ask, piped -> ask -."""
+    if stdin_is_tty is None:
+        stdin_is_tty = sys.stdin.isatty()
+    if not argv:
+        return ["chat"] if stdin_is_tty else ["ask", "-"]
+    if argv[0] in SUBCOMMANDS or argv[0] in ("-h", "--help", "-V", "--version"):
+        return argv
+
+    # Detect whether a positional prompt was supplied without typing `ask`.
+    has_positional = False
+    i = 0
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            if i + 1 < len(argv):
+                has_positional = True
+            break
+        if tok == "-":
+            has_positional = True
+            break
+        if tok in VALUE_FLAGS:
+            i += 2
+            continue
+        if tok.startswith("-") and "=" in tok and tok.split("=", 1)[0] in VALUE_FLAGS:
+            i += 1
+            continue
+        if tok.startswith("-"):
+            i += 1
+            continue
+        has_positional = True
+        break
+
+    if has_positional:
+        return ["ask", *argv]
+    return ["chat", *argv] if stdin_is_tty else ["ask", *argv, "-"]
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = sys.argv[1:] if argv is None else argv
+    a = build_parser().parse_args(normalize_argv(raw))
     return a.fn(a)
 
 

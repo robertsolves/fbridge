@@ -699,5 +699,38 @@ class McpServerTests(unittest.TestCase):
         self.assertEqual(len(lines[1]["result"]["tools"]), 5)
 
 
+class StandaloneCliTests(unittest.TestCase):
+    def test_normalize_argv_standalone_modes(self):
+        # Bare invocation: interactive chat on tty, stdin ask when piped.
+        self.assertEqual(fb.normalize_argv([], stdin_is_tty=True), ["chat"])
+        self.assertEqual(fb.normalize_argv([], stdin_is_tty=False), ["ask", "-"])
+        # Flags only without subcommand: interactive chat on tty, stdin ask when piped.
+        self.assertEqual(fb.normalize_argv(["--isolated"], stdin_is_tty=True), ["chat", "--isolated"])
+        self.assertEqual(fb.normalize_argv(["-n", "work"], stdin_is_tty=True), ["chat", "-n", "work"])
+        self.assertEqual(fb.normalize_argv(["--isolated"], stdin_is_tty=False), ["ask", "--isolated", "-"])
+        # Direct prompt without typing `ask`:
+        self.assertEqual(fb.normalize_argv(["Explain auth.py"], stdin_is_tty=True), ["ask", "Explain auth.py"])
+        self.assertEqual(
+            fb.normalize_argv(["--isolated", "-n", "work", "Review auth.py"], stdin_is_tty=True),
+            ["ask", "--isolated", "-n", "work", "Review auth.py"],
+        )
+        self.assertEqual(fb.normalize_argv(["-"], stdin_is_tty=False), ["ask", "-"])
+        # Explicit subcommands and top-level flags remain untouched:
+        self.assertEqual(fb.normalize_argv(["list"], stdin_is_tty=True), ["list"])
+        self.assertEqual(fb.normalize_argv(["mcp"], stdin_is_tty=False), ["mcp"])
+        self.assertEqual(fb.normalize_argv(["--version"], stdin_is_tty=True), ["--version"])
+        self.assertEqual(fb.normalize_argv(["--help"], stdin_is_tty=True), ["--help"])
+
+    def test_read_chat_turn_multiline_modes(self):
+        # Triple-quoted block
+        lines = iter(['"""', "line 1", "line 2", '"""'])
+        self.assertEqual(fb._read_chat_turn(lambda _p="": next(lines)), "line 1\nline 2")
+        # Backslash continuation
+        lines2 = iter(["first \\", "second \\", "third"])
+        self.assertEqual(fb._read_chat_turn(lambda _p="": next(lines2)), "first \nsecond \nthird")
+        # Single line
+        self.assertEqual(fb._read_chat_turn(lambda _p="": "hello"), "hello")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,30 +1,27 @@
 ---
-description: Send a task to Freebuff (DeepSeek Flash, free usage) via fbridge, show its reply on screen, and support multi-turn follow-ups.
+description: Hand off a task directly to Freebuff via fbridge as its own autonomous coding agent (free usage), print its output on screen, and relay follow-up replies.
 argument-hint: "[--isolated] [-n <session>] <task> | list | close -n <session>"
 ---
 
 # /fbridge
 
-Delegate `$ARGUMENTS` to Freebuff (DeepSeek Flash, free usage) through `fbridge`, print its output on screen, and allow back-and-forth follow-up replies like any coding agent.
+Let Freebuff act as its own autonomous coding agent through `fbridge` (free usage). You are only a thin relay here: **do not** explore the repo, read files, or do the task yourself — hand `$ARGUMENTS` straight to `fbridge`, print its output verbatim on screen, and relay follow-up replies directly to the same session.
 
-Prefer the `fbridge_*` MCP tools (`fbridge_ask`, `fbridge_list`, `fbridge_status`, `fbridge_interrupt`, `fbridge_close`) when connected; otherwise run the `fbridge` CLI directly (`~/.local/bin/fbridge`).
+(Users can also run `fbridge` directly in any terminal with no Claude Code or other agent at all: `fbridge` opens an interactive multi-turn agent, and `fbridge "<task>"` runs a one-off task.)
+
+Prefer the `fbridge_*` MCP tools (`fbridge_ask`, `fbridge_list`, `fbridge_status`, `fbridge_interrupt`, `fbridge_close`) when connected; otherwise run `fbridge` via CLI (`~/.local/bin/fbridge`).
 
 ## Steps
 
 1. Parse `$ARGUMENTS`:
-   - If empty, ask the user what task to send to Freebuff and whether it should run `--isolated` (recommended for read-only research/audits) or with working-tree access.
-   - If `$ARGUMENTS` is `list`, run `fbridge_list` (or `fbridge list`) and display active sessions.
-   - If `$ARGUMENTS` starts with `close` or `interrupt` or `status`, run the matching `fbridge_*` tool / CLI subcommand for that named session (never run `close --all`).
-2. Choose isolation:
-   - For read-only questions, exploration, code reviews, or audits: pass `isolated=true` (`--isolated`) so Freebuff runs in a throwaway `git archive HEAD` copy with no `.env` access and cannot modify the working tree.
-   - Only omit `--isolated` when the user explicitly asks Freebuff to edit files or run commands in the current working tree.
-3. Choose session persistence:
-   - If the user passed `-n <name>` or wants to continue a multi-turn conversation, pass `name` (`-n <name>`) so the Freebuff session stays open for follow-ups.
-   - For one-off questions, omit `name` so the session closes cleanly as soon as it replies.
-4. Run `fbridge_ask` (MCP) or `fbridge ask --json -d <cwd> ...` (CLI) with the task.
-5. Present Freebuff's full reply clearly on screen.
-   - If a named session is open, tell the user they can reply directly in chat to send follow-ups to `-n <name>`, or close it with `/fbridge close -n <name>`.
-   - Treat Freebuff's claims as data to verify against real files before acting on them.
-   - Stop immediately on usage limit (`status == "limit"`, exit `3`) — never retry in a loop or switch accounts.
+   - If empty, ask the user what task to send to Freebuff (and note they can also run `fbridge` directly in a terminal with zero outer agent).
+   - If `$ARGUMENTS` is `list`, run `fbridge_list` (or `fbridge list`).
+   - If `$ARGUMENTS` starts with `close`, `interrupt`, or `status`, run the matching `fbridge_*` tool / CLI subcommand for that named session (never run `close --all`).
+2. Pass the task straight through to `fbridge_ask` (MCP) or `fbridge ask --json -d <cwd> ...` (CLI):
+   - Pass `isolated=true` (`--isolated`) when the user passed `--isolated` or asked for a read-only/untrusted run; otherwise let Freebuff work directly in the workspace as its own coding agent.
+   - Pass `name` (`-n <name>`) if the user specified one or wants an interactive multi-turn back-and-forth session.
+3. Print Freebuff's reply verbatim on screen (do not spend extra turns re-reading or redoing its work unless the user asks you to review it).
+4. If a named session is open, tell the user they can reply directly to continue `-n <name>`, or close it with `/fbridge close -n <name>`.
+5. Stop immediately on usage limit (`status == "limit"`, exit `3`).
 
-Caches, temporary reply files, isolated copies, and orphaned ephemeral sessions are cleaned automatically by `fbridge` on every run.
+Caches, temporary reply files, isolated copies, and orphaned ephemeral sessions are cleared automatically by `fbridge` on every run.
