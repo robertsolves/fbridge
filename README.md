@@ -20,22 +20,15 @@ Run it from any directory: Freebuff starts in the current directory (or `-d DIR`
   freebuff            # run once interactively to sign in, then exit
   ```
 
-### 2. Install `fbridge`
+### 2. Install `fbridge` (CLI + global `/fbridge` slash command + MCP)
 
 ```sh
 git clone https://github.com/robertsolves/fbridge.git
 cd fbridge
-./install.sh          # CLI only -> ~/.local/bin/fbridge (checks freebuff, tmux, python3)
+./install.sh
 ```
 
-To also wire up **Claude Code** and/or **Antigravity (`agy`)** (stdio MCP server + skills + `/fbridge` command):
-
-```sh
-./install.sh --all    # CLI + whichever of Claude Code / agy are installed
-# or pick individually:
-./install.sh --claude
-./install.sh --agy
-```
+`./install.sh` checks that `freebuff`, `tmux`, and Python 3.9+ are installed, links `~/.local/bin/fbridge`, installs the global `/fbridge` slash command and skill (`~/.agents/`, `~/.claude/`, `~/.gemini/`), and registers the stdio MCP server in Claude Code and Antigravity (`agy`) if installed. Pass `--cli-only` if you only want the CLI binary.
 
 If `~/.local/bin` is not yet on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`.
 
@@ -46,7 +39,9 @@ fbridge --version
 fbridge ask --isolated "Reply with just OK"
 ```
 
-To remove the installed symlinks later, run `./install.sh --uninstall`.
+Or use `/fbridge <task>` directly inside Claude Code, Antigravity (`agy`), or Gemini CLI.
+
+To remove all installed symlinks later, run `./install.sh --uninstall`.
 
 Unofficial: not made or endorsed by Freebuff.
 
@@ -74,19 +69,21 @@ fbridge --version                               # print version
 
 ## Use from Claude Code & Antigravity (`agy`)
 
-`fbridge` speaks stdio MCP directly (`fbridge mcp`, stdlib only) and ships a skill (`skill/SKILL.md`) plus Claude Code slash command (`commands/fbridge.md`). `./install.sh --all` configures these automatically, or run manually:
+`fbridge` speaks stdio MCP directly (`fbridge mcp`, stdlib only) and ships a global `/fbridge` slash command (`commands/fbridge.md`, `commands/fbridge.toml`) and skill (`skill/SKILL.md`). `./install.sh` installs and registers all of these automatically, or run manually:
 
 ```sh
-# Claude Code (MCP + skill + /fbridge command)
+# Claude Code (MCP + skill + /fbridge slash command)
 claude mcp add --scope user fbridge -- ~/.local/bin/fbridge mcp
 mkdir -p ~/.claude/skills/fbridge ~/.claude/commands
 ln -sf "$PWD/skill/SKILL.md" ~/.claude/skills/fbridge/SKILL.md
 ln -sf "$PWD/commands/fbridge.md" ~/.claude/commands/fbridge.md
 
-# Antigravity (agy MCP + skill)
+# Antigravity (agy MCP + /fbridge skill & command)
 agy mcp add fbridge -- ~/.local/bin/fbridge mcp
-mkdir -p ~/.agents/skills/fbridge
+mkdir -p ~/.agents/skills/fbridge ~/.agents/commands ~/.gemini/config/skills/fbridge
 ln -sf "$PWD/skill/SKILL.md" ~/.agents/skills/fbridge/SKILL.md
+ln -sf "$PWD/commands/fbridge.md" ~/.agents/commands/fbridge.md
+ln -sf "$PWD/skill/SKILL.md" ~/.gemini/config/skills/fbridge/SKILL.md
 ```
 
 Exit codes:

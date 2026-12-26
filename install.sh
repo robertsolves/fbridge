@@ -1,30 +1,32 @@
 #!/usr/bin/env sh
-# Install fbridge (requires Freebuff, tmux, and Python 3.9+).
+# Install fbridge CLI, global /fbridge slash commands, skills, and MCP servers.
+# Requires Freebuff (installed and signed in), tmux, and Python 3.9+.
 #
-#   ./install.sh              install CLI to ~/.local/bin/fbridge
-#   ./install.sh --claude     also wire up Claude Code (MCP + skill + /fbridge command)
-#   ./install.sh --agy        also wire up Antigravity / agy (MCP + skill)
-#   ./install.sh --all        install CLI + whichever of Claude Code / agy are installed
+#   ./install.sh              install CLI + global /fbridge slash commands & skills + MCP (auto-detects claude/agy)
+#   ./install.sh --cli-only   install CLI only (skip slash commands, skills, and MCP)
+#   ./install.sh --claude     force Claude Code slash command, skill, and MCP setup
+#   ./install.sh --agy        force Antigravity (agy) skill and MCP setup
 #   ./install.sh --bin-dir D  install CLI symlink into directory D instead of ~/.local/bin
-#   ./install.sh --uninstall  remove installed fbridge symlinks
+#   ./install.sh --uninstall  remove all installed fbridge symlinks
 set -eu
 
 REPO_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
-WITH_CLAUDE=0
-WITH_AGY=0
-WITH_ALL=0
+CLI_ONLY=0
+FORCE_CLAUDE=0
+FORCE_AGY=0
 UNINSTALL=0
 
 usage() {
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --claude) WITH_CLAUDE=1; shift ;;
-    --agy) WITH_AGY=1; shift ;;
-    --all) WITH_ALL=1; shift ;;
+    --cli-only|--no-agents) CLI_ONLY=1; shift ;;
+    --claude) FORCE_CLAUDE=1; shift ;;
+    --agy) FORCE_AGY=1; shift ;;
+    --all) shift ;; # default behavior; kept for backwards compatibility
     --bin-dir)
       [ $# -ge 2 ] || { echo "install.sh: --bin-dir needs a directory" >&2; exit 1; }
       BIN_DIR="$2"; shift 2 ;;
@@ -36,12 +38,16 @@ done
 
 if [ "$UNINSTALL" -eq 1 ]; then
   rm -f "$BIN_DIR/fbridge" \
-        "$HOME/.claude/skills/fbridge/SKILL.md" \
         "$HOME/.claude/commands/fbridge.md" \
-        "$HOME/.agents/skills/fbridge/SKILL.md"
+        "$HOME/.claude/skills/fbridge/SKILL.md" \
+        "$HOME/.agents/commands/fbridge.md" \
+        "$HOME/.agents/skills/fbridge/SKILL.md" \
+        "$HOME/.gemini/commands/fbridge.toml" \
+        "$HOME/.gemini/config/skills/fbridge/SKILL.md"
   rmdir "$HOME/.claude/skills/fbridge" 2>/dev/null || true
   rmdir "$HOME/.agents/skills/fbridge" 2>/dev/null || true
-  echo "Removed fbridge symlinks."
+  rmdir "$HOME/.gemini/config/skills/fbridge" 2>/dev/null || true
+  echo "Removed fbridge CLI, slash commands, and skill symlinks."
   echo "If you registered MCP servers, remove them with:"
   echo "  claude mcp remove fbridge -s user"
   echo "  agy mcp remove fbridge"
@@ -82,34 +88,39 @@ case ":$PATH:" in
     ;;
 esac
 
-# 3. Optional agent integrations.
-if [ "$WITH_ALL" -eq 1 ]; then
-  command -v claude >/dev/null 2>&1 && WITH_CLAUDE=1 || true
-  command -v agy >/dev/null 2>&1 && WITH_AGY=1 || true
-fi
-
-if [ "$WITH_CLAUDE" -eq 1 ]; then
-  mkdir -p "$HOME/.claude/skills/fbridge" "$HOME/.claude/commands"
-  ln -sf "$REPO_DIR/skill/SKILL.md" "$HOME/.claude/skills/fbridge/SKILL.md"
-  ln -sf "$REPO_DIR/commands/fbridge.md" "$HOME/.claude/commands/fbridge.md"
-  echo "Installed Claude Code skill and /fbridge command."
-  if command -v claude >/dev/null 2>&1; then
-    claude mcp add --scope user fbridge -- "$BIN_DIR/fbridge" mcp
-  else
-    echo "note: 'claude' CLI not found on PATH; register MCP later with:"
-    echo "  claude mcp add --scope user fbridge -- $BIN_DIR/fbridge mcp"
-  fi
-fi
-
-if [ "$WITH_AGY" -eq 1 ]; then
-  mkdir -p "$HOME/.agents/skills/fbridge"
+# 3. Install global /fbridge slash commands, skills, and MCP servers by default.
+if [ "$CLI_ONLY" -eq 0 ]; then
+  # Shared ~/.agents (Antigravity / Codex / OpenCode)
+  mkdir -p "$HOME/.agents/commands" "$HOME/.agents/skills/fbridge"
+  ln -sf "$REPO_DIR/commands/fbridge.md" "$HOME/.agents/commands/fbridge.md"
   ln -sf "$REPO_DIR/skill/SKILL.md" "$HOME/.agents/skills/fbridge/SKILL.md"
-  echo "Installed Antigravity (agy) skill."
-  if command -v agy >/dev/null 2>&1; then
-    agy mcp add fbridge -- "$BIN_DIR/fbridge" mcp
-  else
-    echo "note: 'agy' CLI not found on PATH; register MCP later with:"
-    echo "  agy mcp add fbridge -- $BIN_DIR/fbridge mcp"
+  echo "Installed global /fbridge command and skill in ~/.agents/"
+
+  # Claude Code (~/.claude)
+  if [ "$FORCE_CLAUDE" -eq 1 ] || [ -d "$HOME/.claude" ] || command -v claude >/dev/null 2>&1; then
+    mkdir -p "$HOME/.claude/commands" "$HOME/.claude/skills/fbridge"
+    ln -sf "$REPO_DIR/commands/fbridge.md" "$HOME/.claude/commands/fbridge.md"
+    ln -sf "$REPO_DIR/skill/SKILL.md" "$HOME/.claude/skills/fbridge/SKILL.md"
+    echo "Installed Claude Code /fbridge slash command and skill in ~/.claude/"
+    if command -v claude >/dev/null 2>&1; then
+      claude mcp add --scope user fbridge -- "$BIN_DIR/fbridge" mcp 2>/dev/null || \
+        echo "note: Claude Code MCP server 'fbridge' already configured (or run: claude mcp add --scope user fbridge -- $BIN_DIR/fbridge mcp)"
+    fi
+  fi
+
+  # Antigravity (agy) & Gemini CLI (~/.gemini)
+  if [ "$FORCE_AGY" -eq 1 ] || [ -d "$HOME/.gemini" ] || command -v agy >/dev/null 2>&1 || command -v gemini >/dev/null 2>&1; then
+    mkdir -p "$HOME/.gemini/commands"
+    ln -sf "$REPO_DIR/commands/fbridge.toml" "$HOME/.gemini/commands/fbridge.toml"
+    echo "Installed Gemini /fbridge slash command in ~/.gemini/commands/"
+    if [ -d "$HOME/.gemini/config" ] || [ "$FORCE_AGY" -eq 1 ] || command -v agy >/dev/null 2>&1; then
+      mkdir -p "$HOME/.gemini/config/skills/fbridge"
+      ln -sf "$REPO_DIR/skill/SKILL.md" "$HOME/.gemini/config/skills/fbridge/SKILL.md"
+      echo "Installed Antigravity global /fbridge skill in ~/.gemini/config/skills/"
+    fi
+    if command -v agy >/dev/null 2>&1; then
+      agy mcp add fbridge -- "$BIN_DIR/fbridge" mcp
+    fi
   fi
 fi
 
@@ -117,4 +128,5 @@ echo ""
 echo "Done. Verify with:"
 echo "  $BIN_DIR/fbridge --version"
 echo "  $BIN_DIR/fbridge ask --isolated \"Reply with just OK\""
+echo "Or invoke /fbridge from Claude Code, Antigravity (agy), or Gemini CLI."
 echo "Make sure you have signed in to Freebuff at least once by running 'freebuff'."
