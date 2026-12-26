@@ -1,0 +1,8 @@
+  [1:00 AM]
+  hi ⎘
+
+  You have reached your daily usage limit.
+
+╭───╮
+│ Enter a coding task or / for commands │
+╰───╯

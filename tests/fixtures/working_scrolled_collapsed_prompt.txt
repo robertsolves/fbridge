@@ -1,0 +1,30 @@
+   │ You are an           │
+   │ unattended, read-    │
+   │ only bug hun…        │
+   │ 📄 4,689 chars       │
+   └──────────────────────┘
+
+  • Thinking
+    Let me start by exploring the focus area. Look for rate_limits.dart and daily session usage checks.
+
+  $ find src/api -type f | head -5
+  src/api/auth_guards.dart
+  src/api/rate_limits.dart
+  src/api/pagination.dart
+  Show 95 more lines
+
+  • Read src/api/auth_guards.dart, src/api/rate_limits.dart
+
+ ╭────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+ │ Example Sponsor Tool                                                                                                                                                                            Ad │
+ │ Fast CI builds with zero setup.                                                                                                                                                                    │
+ │  Learn more  example.dev                                                                                                                                                                           │
+ ╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ working...                                                                                                                                                                              2m 42s  ■ Esc
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                      │
+│  ▍Add to the current task (/ for commands)                                                                                                                                                           │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · /tmp/example-project · /model to change · Chat: New chat
+ ← for history · ? for help

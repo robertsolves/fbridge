@@ -1,0 +1,12 @@
+  line 280 of a very long reply that scrolled the prompt timestamp off the top
+  line 281 of a very long reply
+  line 282 final conclusion
+
+  ⎘ • 18.2s
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                      │
+│  ▍Enter a coding task or / for commands                                                                                                                                                              │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · /tmp/example-project · /model to change · Chat: Long Reply
+ ← for history · ? for help

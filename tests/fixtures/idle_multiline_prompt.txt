@@ -1,0 +1,18 @@
+   [12:25 AM]
+   First paragraph of the task.
+
+   Second paragraph of the task.
+
+   Third paragraph of the task. ⎘
+
+  Here is the actual answer.
+  Second line of the answer.
+
+  ⎘ • 2.4s
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                      │
+│  ▍Enter a coding task or / for commands                                                                                                                                                              │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · /tmp/example-project · /model to change · Chat: Multi Paragraph
+ ← for history · ? for help

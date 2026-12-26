@@ -3,6 +3,8 @@
 Freebuff has no headless mode, so `fbridge` drives its normal TUI inside a detached tmux session.
 Run it from any directory: Freebuff starts in the current directory (or `-d DIR`) and can edit files there.
 
+> **Security warning:** By default, Freebuff runs directly in your working directory with full file-edit and shell-execution access (no confirmation prompts). It can read `.env` and other secret files in that directory and send project context to a remote service that may use data for ads and model training. Use `--isolated` for read-only or untrusted tasks to run inside a throwaway `git archive HEAD` copy (untracked files and `.env` are excluded, and your working tree stays untouched).
+
 ## Install
 
 Needs macOS or Linux, Python 3.9+, `tmux`, and [Freebuff](https://freebuff.com) installed and signed in (`npm i -g freebuff`, then run `freebuff` once).
@@ -18,28 +20,44 @@ Unofficial: not made or endorsed by Freebuff.
 
 ```sh
 fbridge ask "Write tests for src/foo.py"        # one-off: new session, reply on stdout, session closed
-echo "long task..." | fbridge ask -               # prompt from stdin
-fbridge ask -n work "Refactor bar.py"             # named session stays open (keeps context)
-fbridge ask -n work "Now add docstrings"          # follow-up in the same session
-fbridge ask -n work --new "..."                   # close the named session first, start fresh
-fbridge close -n work                             # end it (sends /end-session, then kills tmux)
-fbridge close --all                               # end every fbridge session
-fbridge list | status | screen | send | keys      # inspect / poke a session
-fbridge ask --json ...                            # {status, reply, session, enters_pressed, restarts, ...}
+fbridge ask --isolated "Review src/auth.py"     # run in a throwaway copy of git HEAD (no .env / edits)
+echo "long task..." | fbridge ask -             # prompt from stdin
+fbridge ask -n work "Refactor bar.py"           # named session stays open (keeps context)
+fbridge ask -n work "Now add docstrings"        # follow-up in the same session (works from any dir)
+fbridge chat                                    # interactive multi-turn chat in your terminal
+fbridge chat -n work                            # continue a named session interactively
+fbridge ask -n work --interrupt "New task"      # interrupt a busy session with Escape before asking
+fbridge ask -n work --new "..."                 # close the named session first, start fresh
+fbridge ask --reply-file out.md "..."           # write raw Markdown answer to out.md (kept on disk)
+fbridge ask --no-reply-file "..."               # scrape screen only (do not wrap prompt for reply file)
+fbridge interrupt -n work                       # send Escape to a busy session
+fbridge close -n work                           # end it (interrupt, /end-session, kill tmux)
+fbridge list | status | screen | send | keys    # inspect / poke a session
+fbridge ask --json ...                          # structured JSON output
+fbridge --version                               # print version
 ```
 
-Exit codes: 0 ok · 1 error · 2 timeout · 3 free-usage limit (after retries) · 4 hung (after retries).
+Exit codes:
+- `0` ok
+- `1` error
+- `2` timeout (partial output returned if available)
+- `3` free-usage limit (reported, never auto-restarted)
+- `4` hung
+- `5` busy (another `fbridge` process holds the lock, or the named session is currently working)
+- `6` picker (Freebuff opened its folder picker)
+- `7` exited (Freebuff exited unexpectedly)
+- `8` no_reply (no reply file written and prompt scrolled off screen)
 
 ## What it does for you
-- Waits for the idle prompt ("Enter a coding task…"), pastes the prompt (multi-line safe), checks it was accepted (presses Enter again if not).
-- No progress for `--stuck-after` seconds (default 90) while working → presses Enter up to 3 times.
-- Session ended / limit text / freebuff exited / still hung → closes it and starts a new session, resends the task (`--max-restarts`, default 2). It never switches accounts; if the limit persists it exits 3.
-- Ctrl-C or kill during `ask` closes the session it started. `close` ends the Freebuff session first so free hours stop counting.
+- **File-based replies by default:** asks Freebuff to write its complete plain-Markdown answer to a temporary `.fbridge-reply-*.md` file (deleted after reading) so long replies, collapsed tool output, thinking notes, and Markdown formatting are preserved cleanly; falls back to screen scraping when needed, and never exits `0` with an unlocated reply.
+- **Isolation & warnings:** `--isolated` runs in a clean `git archive HEAD` copy (deleted on close). Without `--isolated`, `fbridge` warns on stderr (and in `--json`) when secret-like files (`.env`, `*.pem`, `*.key`, etc.) exist in the directory, or when `$HOME` / `/` redirects to `~/.fbridge/workspace`.
+- **Direct or agent use:** prints replies straight to stdout for agents and scripts, supports named multi-turn sessions (`ask -n work`), and provides an interactive `fbridge chat` loop so you can converse directly like any coding agent.
+- **Automatic cache & orphan cleanup:** automatically prunes old/excess snapshots (0600, max 20, max 7 days), stale lock files, leftover `.fbridge-reply-*.md` files, orphaned isolated copies, and orphaned ephemeral tmux sessions from crashed runs.
+- **Tests:** run `python3 -m unittest discover -s tests` (uses sanitized screen fixtures, zero Freebuff usage).
 
 ## Caveats
-- In your home folder or `/`, Freebuff asks you to pick a project instead of taking a prompt, so `fbridge` runs in `~/.fbridge/workspace` there. Use `-d DIR` to work on files.
-- The reply is read from the screen (Freebuff uses the alternate screen, no scrollback; the tmux window is 300 rows tall). Very long replies can be cut: ask Freebuff to write big output to a file.
-- Limit/stuck text patterns are guesses until real ones are seen. Matches and stuck screens are saved to `~/.fbridge/snapshots/` — tune `LIMIT_RE` in the script from those.
-- A restart replays the task from scratch; files Freebuff already changed stay changed.
+- In your home folder or `/`, Freebuff opens a folder picker instead of taking a prompt, so `fbridge` warns and runs in `~/.fbridge/workspace`. Pass `-d DIR` to work on a project.
+- `--max-restarts` defaults to `0` because restarting replays the whole task and can apply edits or shell commands twice. Pass `--max-restarts 1` (ideally with `--isolated`) if you want retries on exit/hang.
+- Limit-screen text patterns are still heuristic until real limit screens are observed; matches are saved (0600, max 20) to `~/.fbridge/snapshots/` and reported (exit `3`) rather than auto-restarted.
 - Ads still render in the TUI. This only automates the keyboard; check Freebuff's terms before heavy unattended use.
-- Long silent commands (> `--stuck-after`) get Enter pressed; harmless, or raise `--stuck-after`.
+- Long silent commands (> `--stuck-after`, default 90s) get Enter pressed; raise `--stuck-after` if needed.

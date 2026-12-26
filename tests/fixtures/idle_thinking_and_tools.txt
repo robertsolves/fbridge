@@ -1,0 +1,23 @@
+   [12:35 AM]
+   Explain foo.py briefly. ⎘
+
+  • Thinking
+    Let me read foo.py first.
+
+  $ head -n 5 foo.py
+  def foo():
+      return 1
+  Show 42 more lines
+
+  • Read foo.py
+
+  foo.py defines a single function foo() that returns 1.
+
+  ⎘ • 4.0s
+╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮
+│                                                                                                                                                                                                      │
+│  ▍Enter a coding task or / for commands                                                                                                                                                              │
+│                                                                                                                                                                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+ DeepSeek V4.1 Flash Efficient · /tmp/example-project · /model to change · Chat: Explain Foo
+ ← for history · ? for help
