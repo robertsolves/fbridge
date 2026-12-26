@@ -7,12 +7,46 @@ Run it from any directory: Freebuff starts in the current directory (or `-d DIR`
 
 ## Install
 
-Needs macOS or Linux, Python 3.9+, `tmux`, and [Freebuff](https://freebuff.com) installed and signed in (`npm i -g freebuff`, then run `freebuff` once).
+### 1. Prerequisites (**Freebuff required**)
+
+`fbridge` drives the real [Freebuff](https://freebuff.com) CLI inside `tmux` — it does not bundle Freebuff. Install and sign in to Freebuff first:
+
+- **macOS or Linux**
+- **Python 3.9+** (standard library only; no `pip` packages)
+- **`tmux`**: `brew install tmux` (macOS) or `sudo apt install tmux` (Debian/Ubuntu)
+- **[Freebuff](https://freebuff.com)** (required):
+  ```sh
+  npm i -g freebuff
+  freebuff            # run once interactively to sign in, then exit
+  ```
+
+### 2. Install `fbridge`
 
 ```sh
 git clone https://github.com/robertsolves/fbridge.git
-mkdir -p ~/.local/bin && ln -s "$PWD/fbridge/fbridge" ~/.local/bin/fbridge   # any folder on your PATH works
+cd fbridge
+./install.sh          # CLI only -> ~/.local/bin/fbridge (checks freebuff, tmux, python3)
 ```
+
+To also wire up **Claude Code** and/or **Antigravity (`agy`)** (stdio MCP server + skills + `/fbridge` command):
+
+```sh
+./install.sh --all    # CLI + whichever of Claude Code / agy are installed
+# or pick individually:
+./install.sh --claude
+./install.sh --agy
+```
+
+If `~/.local/bin` is not yet on your `PATH`, add `export PATH="$HOME/.local/bin:$PATH"` to your `~/.zshrc` or `~/.bashrc`.
+
+### 3. Verify
+
+```sh
+fbridge --version
+fbridge ask --isolated "Reply with just OK"
+```
+
+To remove the installed symlinks later, run `./install.sh --uninstall`.
 
 Unofficial: not made or endorsed by Freebuff.
 
@@ -40,19 +74,19 @@ fbridge --version                               # print version
 
 ## Use from Claude Code & Antigravity (`agy`)
 
-`fbridge` speaks stdio MCP directly (`fbridge mcp`, stdlib only) and ships a skill (`skill/SKILL.md`) plus Claude Code slash command (`commands/fbridge.md`):
+`fbridge` speaks stdio MCP directly (`fbridge mcp`, stdlib only) and ships a skill (`skill/SKILL.md`) plus Claude Code slash command (`commands/fbridge.md`). `./install.sh --all` configures these automatically, or run manually:
 
 ```sh
 # Claude Code (MCP + skill + /fbridge command)
 claude mcp add --scope user fbridge -- ~/.local/bin/fbridge mcp
 mkdir -p ~/.claude/skills/fbridge ~/.claude/commands
-ln -s "$PWD/skill/SKILL.md" ~/.claude/skills/fbridge/SKILL.md
-ln -s "$PWD/commands/fbridge.md" ~/.claude/commands/fbridge.md
+ln -sf "$PWD/skill/SKILL.md" ~/.claude/skills/fbridge/SKILL.md
+ln -sf "$PWD/commands/fbridge.md" ~/.claude/commands/fbridge.md
 
 # Antigravity (agy MCP + skill)
 agy mcp add fbridge -- ~/.local/bin/fbridge mcp
 mkdir -p ~/.agents/skills/fbridge
-ln -s "$PWD/skill/SKILL.md" ~/.agents/skills/fbridge/SKILL.md
+ln -sf "$PWD/skill/SKILL.md" ~/.agents/skills/fbridge/SKILL.md
 ```
 
 Exit codes:
