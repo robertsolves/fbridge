@@ -202,9 +202,14 @@ def reply_region(text: str) -> tuple[list[str], list[str]]:
 
 
 def limit_hit(text: str) -> bool:
+    if state_of(text) == "working":  # Freebuff's own notes may mention rate limits; a real limit stops work
+        return False
     reply, chrome = reply_region(text)
+    if not TS_RE.search(text):  # the prompt scrolled away: only trust the input box and footer
+        boxes = [i for i, l in enumerate(chrome) if l.startswith("╭")]
+        chrome = chrome[boxes[-1]:] if boxes else chrome[-8:]
     hay = "\n".join(chrome)
-    if len(reply) <= 4:  # a short notice instead of a real answer
+    if reply and len(reply) <= 4:  # a short notice instead of a real answer
         hay += "\n" + "\n".join(reply)
     m = LIMIT_RE.search(hay)
     if m:
