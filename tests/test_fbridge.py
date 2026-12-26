@@ -510,12 +510,25 @@ class LowPriorityFixesTests(unittest.TestCase):
 
         with mock.patch.object(fb, "need_tools", return_value="/path with spaces/freebuff"), \
              mock.patch.object(fb, "tmux", side_effect=fake_tmux):
-            fb.spawn("fbr-test-123456", "/tmp", ephemeral=True, owner_pid=42)
+            fb.spawn(
+                "fbr-test-123456", "/tmp", ephemeral=True, owner_pid=42,
+                env_vars={"PATH": "/custom/bin:/usr/bin", "FOO": "bar baz"},
+            )
 
         new_sess_cmd = calls[0][-1]
+        self.assertIn("export PATH=/custom/bin:/usr/bin;", new_sess_cmd)
+        self.assertIn("export FOO='bar baz';", new_sess_cmd)
         self.assertIn("'/path with spaces/freebuff'", new_sess_cmd)
         self.assertNotIn("sleep 600", new_sess_cmd)
         self.assertTrue(any("remain-on-exit" in c and "=fbr-test-123456:" in c for c in calls))
+
+    def test_parse_env_vars_validation(self):
+        self.assertEqual(fb.parse_env_vars(["A=1", "B=x=y"]), {"A": "1", "B": "x=y"})
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            fb.parse_env_vars(["BAD-NAME=1"])
+        with redirect_stderr(err), self.assertRaises(SystemExit):
+            fb.parse_env_vars(["NO_EQUALS"])
 
     def test_l3_snapshots_are_0600_and_capped(self):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(fb, "STATE_DIR", Path(td)):

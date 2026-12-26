@@ -404,6 +404,18 @@ def prune_stale_locks(live_sessions: set[str]) -> None:
             os.close(fd)
 
 
+def parse_env_vars(pairs: list[str] | None) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in pairs or []:
+        if "=" not in item:
+            die(f"invalid --env value (expected KEY=VAL): {item!r}")
+        k, v = item.split("=", 1)
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+            die(f"invalid environment variable name in --env: {k!r}")
+        out[k] = v
+    return out
+
+
 def spawn(
     sess: str,
     d: str,
@@ -412,9 +424,11 @@ def spawn(
     owner_pid: int | None = None,
     logical_name: str = "",
     isolated_dir: str = "",
+    env_vars: dict[str, str] | None = None,
 ) -> None:
     fb = need_tools()
-    cmd = f"{shlex.quote(fb)}; printf '\\n[fbridge: freebuff exited with %s]\\n' $?"
+    exports = "".join(f"export {k}={shlex.quote(v)}; " for k, v in (env_vars or {}).items())
+    cmd = f"{exports}{shlex.quote(fb)}; printf '\\n[fbridge: freebuff exited with %s]\\n' $?"
     r = tmux("new-session", "-d", "-s", sess, "-x", str(COLS), "-y", str(ROWS), "-c", d, cmd)
     if r.returncode != 0:
         die(f"could not start tmux session: {r.stderr.strip()}")
@@ -1191,6 +1205,7 @@ def cmd_ask(a: argparse.Namespace) -> int:
     if not a.isolated and not isolated_root:
         warn_if_secrets(d, warnings)
     prune_stale_reply_files(d)
+    env_vars = parse_env_vars(getattr(a, "env", None))
 
     run = Run(a)
     lock = SessionLock(sess)
@@ -1275,6 +1290,7 @@ def cmd_ask(a: argparse.Namespace) -> int:
                     owner_pid=(getattr(a, "_ephemeral_owner", None) or (os.getpid() if (ephemeral or a.close) else None)),
                     logical_name=a.name or "",
                     isolated_dir=isolated_root,
+                    env_vars=env_vars,
                 )
                 run.say(f"started {sess} in {d}")
             r = wait_ready(sess, run, give_up=min(a.timeout, 120.0))
@@ -1391,7 +1407,8 @@ def cmd_start(a: argparse.Namespace) -> int:
     if alive(sess):
         close(sess)
 
-    spawn(sess, d, ephemeral=False, logical_name=name, isolated_dir=isolated_root)
+    env_vars = parse_env_vars(getattr(a, "env", None))
+    spawn(sess, d, ephemeral=False, logical_name=name, isolated_dir=isolated_root, env_vars=env_vars)
     r = wait_ready(sess, Run(a), give_up=None)  # honor --timeout directly (L5)
     print(f"{sess} {r}")
     return EXIT_CODES.get(r, 1)
@@ -1460,6 +1477,7 @@ def cmd_chat(a: argparse.Namespace) -> int:
                 stuck_after=a.stuck_after,
                 max_restarts=a.max_restarts,
                 isolated=a.isolated,
+                env=a.env,
                 reply_file=None,
                 no_reply_file=a.no_reply_file,
                 interrupt=a.interrupt,
@@ -1554,6 +1572,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stuck-after", type=float, default=90, help="seconds without progress before pressing Enter (default 90)")
     sp.add_argument("--max-restarts", type=int, default=0, help="opt-in retries after exit/hang; replays the whole task (default 0)")
     sp.add_argument("--isolated", action="store_true", help="run in a throwaway copy of `git archive HEAD` (safe from edits and .env leaks)")
+    sp.add_argument("--env", action="append", default=[], metavar="KEY=VAL", help="set an environment variable inside the Freebuff tmux session (repeatable)")
     sp.add_argument("--reply-file", default=None, help="have Freebuff write its final answer to this file (kept on disk)")
     sp.add_argument("--no-reply-file", action="store_true", help="disable automatic reply file and scrape the screen only")
     sp.add_argument("--interrupt", action="store_true", help="if a named session is busy, send Escape first instead of exiting busy")
@@ -1568,6 +1587,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--timeout", type=float, default=120, help="startup timeout in seconds (default 120)")
     sp.add_argument("--stuck-after", type=float, default=90)
     sp.add_argument("--isolated", action="store_true", help="start in a throwaway copy of `git archive HEAD`")
+    sp.add_argument("--env", action="append", default=[], metavar="KEY=VAL", help="set an environment variable inside the Freebuff tmux session (repeatable)")
     sp.add_argument("-v", "--verbose", action="store_true")
     sp.set_defaults(fn=cmd_start)
 
@@ -1582,6 +1602,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--stuck-after", type=float, default=90, help="seconds without progress before pressing Enter (default 90)")
     sp.add_argument("--max-restarts", type=int, default=0, help="opt-in retries after exit/hang (default 0)")
     sp.add_argument("--isolated", action="store_true", help="run in a throwaway copy of `git archive HEAD`")
+    sp.add_argument("--env", action="append", default=[], metavar="KEY=VAL", help="set an environment variable inside the Freebuff tmux session (repeatable)")
     sp.add_argument("--no-reply-file", action="store_true", help="disable automatic reply file and scrape the screen only")
     sp.add_argument("--interrupt", action="store_true", help="if a named session is busy, send Escape first")
     sp.add_argument("--new", action="store_true", help="with -n: close the named session first and start fresh")
