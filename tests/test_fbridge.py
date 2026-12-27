@@ -731,6 +731,24 @@ class StandaloneCliTests(unittest.TestCase):
         # Single line
         self.assertEqual(fb._read_chat_turn(lambda _p="": "hello"), "hello")
 
+    def test_limit_match_detects_top_error_policy_strike_box(self):
+        screen = (
+            "  ╭────────────────────────────────────────╮\n"
+            "  │ Error                                  │\n"
+            "  │ Freebuff did not send this message to  │\n"
+            "  │ the model. It breaks the usage policy  │\n"
+            "  │ (Automated loop): counts as strike 1   │\n"
+            "  │ today. Strikes reset at midnight.      │\n"
+            "  ╰────────────────────────────────────────╯\n"
+            + ("\n" * 20)
+            + "┌────────────────────────────────────────┐\n"
+            + "│ Sponsor                          Ad   │\n"
+            + "└────────────────────────────────────────┘\n"
+        )
+        matched = fb.limit_match(screen)
+        self.assertIsNotNone(matched)
+        self.assertTrue(fb.limit_hit(screen))
+
 
 if __name__ == "__main__":
     unittest.main()

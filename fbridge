@@ -84,7 +84,8 @@ ENDING_RE = re.compile(r"Ending session|Session ended|Goodbye", re.I)
 # and saved once to ~/.fbridge/snapshots for inspection.
 LIMIT_RE = re.compile(
     r"(usage|session|free|daily|hours?)\b.{0,40}\b(limit|exceed\w*|exhaust\w*|used up|ran out|reached|expired|timed out)"
-    r"|out of (free )?(hours|usage)|come back (in|tomorrow)|time'?s up|rate.?limit",
+    r"|out of (free )?(hours|usage)|come back (in|tomorrow)|time'?s up|rate.?limit"
+    r"|breaks the usage policy|did not send this message|counts as strike\s+\d+|strikes reset at|automated loop",
     re.I,
 )
 
@@ -846,6 +847,28 @@ def visible_partial(text: str) -> str:
     return textwrap.dedent("\n".join(cleaned))
 
 
+def _error_boxes(lines: list[str]) -> list[str]:
+    """Return text inside boxed '│ Error │' notices (e.g. policy-strike boxes at the top of the screen)."""
+    found: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        if re.match(r"^\s*╭─+╮\s*$", lines[i]):
+            end = None
+            for j in range(i + 1, min(n, i + 12)):
+                if re.match(r"^\s*╰─+╯\s*$", lines[j]):
+                    end = j
+                    break
+            if end is not None:
+                block = "\n".join(lines[i + 1 : end])
+                if re.search(r"│\s*Error\s*│", block):
+                    found.append(block)
+                i = end + 1
+                continue
+        i += 1
+    return found
+
+
 def limit_match(text: str) -> str | None:
     """Return the matched limit phrase if the screen looks like a usage limit, else None. Pure (no side effects)."""
     if state_of(text) == "working":  # Freebuff's own notes may mention rate limits; a real limit stops work
@@ -858,6 +881,9 @@ def limit_match(text: str) -> str | None:
     hay = "\n".join(bottom_chrome)
     if located and reply and len(reply) <= 4:  # a short notice instead of a real answer
         hay += "\n" + "\n".join(reply)
+    error_blocks = _error_boxes(lines)
+    if error_blocks:
+        hay += "\n" + "\n".join(error_blocks)
     m = LIMIT_RE.search(hay)
     return m.group(0) if m else None
 
